@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,18 @@ class RenderRequest(BaseModel):
     duration_per_image: float = 4.0
     crf: int = 26
 
+def fix_gdrive_url(url: str, is_image: bool = True) -> str:
+    match = re.search(r'(?:/d/|id=)([a-zA-Z0-9_-]{25,})', url)
+    if "drive.google.com" in url and match:
+        file_id = match.group(1)
+        if is_image:
+            # ఇమేజెస్ కోసం డైరెక్ట్ Google CDN లింక్ (ఎప్పుడూ HTML ఇవ్వదు)
+            return f"https://lh3.googleusercontent.com/d/{file_id}"
+        else:
+            # ఆడియో కోసం డైరెక్ట్ డౌన్‌లోడ్ లింక్
+            return f"https://drive.google.com/uc?export=download&confirm=t&id={file_id}"
+    return url
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
@@ -32,24 +45,25 @@ def render_reel(req: RenderRequest):
     output_mp4 = os.path.join(work_dir, "output_720p.mp4")
 
     try:
-        # 1. ఆడియో డౌన్‌లోడ్ & చెక్
-        a_resp = requests.get(req.audio_url, timeout=60)
+        # 1. ఆడియో డౌన్‌లోడ్
+        clean_audio_url = fix_gdrive_url(req.audio_url, is_image=False)
+        a_resp = requests.get(clean_audio_url, timeout=60)
         a_resp.raise_for_status()
         if len(a_resp.content) < 1000:
             raise HTTPException(status_code=400, detail="Downloaded audio file is empty or invalid")
         with open(audio_path, "wb") as f:
             f.write(a_resp.content)
 
-        # 2. ఇమేజెస్ డౌన్‌లోడ్ & చెక్
+        # 2. ఇమేజెస్ డౌన్‌లోడ్
         lines = []
         for idx, url in enumerate(req.image_urls):
-            img_resp = requests.get(url, timeout=60)
+            clean_img_url = fix_gdrive_url(url, is_image=True)
+            img_resp = requests.get(clean_img_url, timeout=60)
             img_resp.raise_for_status()
             
-            # URL HTML పేజీని రిటర్న్ చేస్తే ఎర్రర్ చూపిస్తుంది
             content_type = img_resp.headers.get("Content-Type", "")
             if "text/html" in content_type or len(img_resp.content) < 1000:
-                raise HTTPException(status_code=400, detail=f"Image {idx} URL did not return a valid image (got {content_type})")
+                raise HTTPException(status_code=400, detail=f"Image {idx} URL ({url}) did not return a valid image (got {content_type})")
 
             img_path = os.path.join(work_dir, f"img_{idx}.jpg")
             with open(img_path, "wb") as f:
@@ -58,7 +72,6 @@ def render_reel(req: RenderRequest):
             lines.append(f"file '{img_path}'")
             lines.append(f"duration {req.duration_per_image}")
 
-        # చివరి ఇమేజ్ repeat చేయడం (FFmpeg concat నియమం ప్రకారం)
         last_img = os.path.join(work_dir, f"img_{len(req.image_urls)-1}.jpg")
         lines.append(f"file '{last_img}'")
 
@@ -101,4 +114,3 @@ def render_reel(req: RenderRequest):
     except Exception as e:
         shutil.rmtree(work_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=str(e))
-        
