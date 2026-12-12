@@ -14,7 +14,7 @@ app = FastAPI()
 class RenderRequest(BaseModel):
     image_urls: list[str]
     audio_url: str
-    duration_per_image: float = 4.0
+    duration_per_image: float | None = None
     crf: int = 26
 
 def fix_gdrive_url(url: str, is_image: bool = True) -> str:
@@ -28,6 +28,19 @@ def fix_gdrive_url(url: str, is_image: bool = True) -> str:
             # ఆడియో కోసం డైరెక్ట్ డౌన్‌లోడ్ లింక్
             return f"https://drive.google.com/uc?export=download&confirm=t&id={file_id}"
     return url
+
+def get_audio_duration(audio_path: str) -> float:
+    """ffprobe ద్వారా ఆడియో నిడివిని (సెకండ్లలో) కనుగొంటుంది"""
+    cmd = [
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        audio_path
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise RuntimeError(f"Could not determine audio duration: {proc.stderr}")
+    return float(proc.stdout.strip())
 
 @app.get("/health")
 def health():
@@ -54,7 +67,12 @@ def render_reel(req: RenderRequest):
         with open(audio_path, "wb") as f:
             f.write(a_resp.content)
 
-        # 2. ఇమేజెస్ డౌన్‌లోడ్
+        # 2. ఆడియో నిడివి ఆధారంగా ఒక్కో ఇమేజ్ సమయం లెక్కించడం
+        audio_duration = get_audio_duration(audio_path)
+        num_images = len(req.image_urls)
+        calc_duration = audio_duration / num_images
+
+        # 3. ఇమేజెస్ డౌన్‌లోడ్
         lines = []
         for idx, url in enumerate(req.image_urls):
             clean_img_url = fix_gdrive_url(url, is_image=True)
@@ -70,9 +88,9 @@ def render_reel(req: RenderRequest):
                 f.write(img_resp.content)
             
             lines.append(f"file '{img_path}'")
-            lines.append(f"duration {req.duration_per_image}")
+            lines.append(f"duration {calc_duration:.3f}")
 
-        last_img = os.path.join(work_dir, f"img_{len(req.image_urls)-1}.jpg")
+        last_img = os.path.join(work_dir, f"img_{num_images - 1}.jpg")
         lines.append(f"file '{last_img}'")
 
         with open(input_txt, "w", encoding="utf-8") as f:
